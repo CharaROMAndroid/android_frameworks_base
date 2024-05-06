@@ -341,6 +341,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
 import java.util.stream.Collectors;
 
+import lineageos.providers.LineageSettings;
+
 /**
  * Service that maintains low-level network policy rules, using
  * {@link NetworkStatsService} statistics to drive those rules.
@@ -1562,8 +1564,14 @@ public class NetworkPolicyManagerService extends INetworkPolicyManager.Stub {
                         dispatchUidsAllowedTransportsUL(
                                 new int[] { uid }, new long[] { 0L });
                     }
-                    if (!hasInternetPermissionUL(uid) && !isSystemApp(uid)) {
-                        Slog.i(TAG, "ACTION_PACKAGE_ADDED for uid=" + uid + ", no INTERNET");
+                    int userId = UserHandle.getUserId(uid);
+                    UserInfo parentUser = mUserManager.getProfileParent(userId);
+                    if ((!hasInternetPermissionUL(uid) && !isSystemApp(uid)) ||
+                            LineageSettings.Secure.getIntForUser(mContext.getContentResolver(),
+                                    LineageSettings.Secure.DEFAULT_RESTRICT_NETWORK_DATA, 0,
+                                    parentUser == null ? UserHandle.getUserId(uid) : parentUser.id)
+                                    == 1) {
+                        Slog.i(TAG, "ACTION_PACKAGE_ADDED for uid=" + uid + ", no internet");
                         addUidPolicy(uid, POLICY_REJECT_ALL);
                     }
                     if (wasRestrictedChain != isRestrictedChainEnabledUL()) {
