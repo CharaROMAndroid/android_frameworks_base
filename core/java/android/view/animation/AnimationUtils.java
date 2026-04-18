@@ -471,6 +471,9 @@ public class AnimationUtils {
 
         private static final float SPATIAL_DAMPING_RATIO = 0.8f;
         private static final float SPATIAL_STIFFNESS = 380f;
+        // m3e effects spec (89230668): fast critically damped spring for fades.
+        private static final float EFFECTS_DAMPING_RATIO = 1.0f;
+        private static final float EFFECTS_STIFFNESS = 3800f;
 
         /** Written by {@link #preload()} so the warm up cannot be optimized away. */
         private static volatile boolean sPreloaded;
@@ -480,6 +483,8 @@ public class AnimationUtils {
         private static final class Specs {
             static final SpringInterpolator SPATIAL =
                     new SpringInterpolator(SPATIAL_DAMPING_RATIO, SPATIAL_STIFFNESS);
+            static final SpringInterpolator EFFECTS =
+                    new SpringInterpolator(EFFECTS_DAMPING_RATIO, EFFECTS_STIFFNESS);
             static final LinearInterpolator LINEAR = new LinearInterpolator();
 
             private Specs() {}
@@ -501,20 +506,21 @@ public class AnimationUtils {
             // constants to be compile time constants, so this keeps building if framework
             // resources are ever emitted as a non-final R.
             if (id == R.anim.activity_open_enter) {
-                return createSlide(1.0f, 0.0f);
+                return createSlide(1.0f, 0.0f, 0.0f, 1.0f);
             } else if (id == R.anim.activity_open_exit) {
-                return createSlide(0.0f, -DISTANCE);
+                return createSlide(0.0f, -DISTANCE, 1.0f, 0.0f);
             } else if (id == R.anim.activity_close_enter) {
-                return createSlide(-DISTANCE, 0.0f);
+                return createSlide(-DISTANCE, 0.0f, 0.0f, 1.0f);
             } else if (id == R.anim.activity_close_exit) {
-                return createSlide(0.0f, 1.0f);
+                return createSlide(0.0f, 1.0f, 1.0f, 0.0f);
             } else if (id == R.anim.app_starting_exit) {
                 return createAppStartingExit();
             }
             return null;
         }
 
-        private static Animation createSlide(float fromXRatio, float toXRatio) {
+        private static Animation createSlide(float fromXRatio, float toXRatio,
+                float fromAlpha, float toAlpha) {
             final SpringInterpolator spatial = Specs.SPATIAL;
             final TranslateAnimation slide = new TranslateAnimation(
                     Animation.RELATIVE_TO_SELF, fromXRatio,
@@ -526,6 +532,13 @@ public class AnimationUtils {
 
             final AnimationSet set = new AnimationSet(false /* shareInterpolator */);
             set.addAnimation(slide);
+            if (fromAlpha != toAlpha) {
+                final SpringInterpolator effects = Specs.EFFECTS;
+                final AlphaAnimation fade = new AlphaAnimation(fromAlpha, toAlpha);
+                fade.setDuration(effects.getDurationMs());
+                fade.setInterpolator(effects);
+                set.addAnimation(fade);
+            }
             return set;
         }
 
