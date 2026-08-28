@@ -102,6 +102,7 @@ import android.annotation.Nullable;
 import android.annotation.UserIdInt;
 import android.apex.ApexInfo;
 import android.app.AppOpsManager;
+import android.provider.Settings;
 import android.app.ApplicationExitInfo;
 import android.app.BroadcastOptions;
 import android.app.admin.DevicePolicyManagerInternal;
@@ -1606,6 +1607,26 @@ final class InstallPackageHelper {
         }
 
         String pkgName = parsedPackage.getPackageName();
+
+        // CharaROM: Check PackageGuard blocklist
+        String blocklist = Settings.Global.getString(
+                mPm.mContext.getContentResolver(), "chararom_package_blocklist");
+        if (blocklist != null && !blocklist.isEmpty()) {
+            for (String entry : blocklist.split(";")) {
+                if (entry.startsWith("^")) {
+                    String prefix = entry.substring(1);
+                    if (pkgName.startsWith(prefix)) {
+                        Slog.w(TAG, "PackageGuard: Blocking package (prefix): " + pkgName);
+                        throw new PrepareFailure(INSTALL_FAILED_INVALID_APK,
+                                "Package blocked by PackageGuard.");
+                    }
+                } else if (pkgName.equals(entry)) {
+                    Slog.w(TAG, "PackageGuard: Blocking package: " + pkgName);
+                    throw new PrepareFailure(INSTALL_FAILED_INVALID_APK,
+                            "Package blocked by PackageGuard.");
+                }
+            }
+        }
         request.setName(pkgName);
         if (parsedPackage.isTestOnly()) {
             if ((installFlags & PackageManager.INSTALL_ALLOW_TEST) == 0) {
