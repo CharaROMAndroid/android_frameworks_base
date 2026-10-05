@@ -47,6 +47,7 @@ import com.android.systemui.qs.tileimpl.QSTileImpl;
 import com.android.systemui.res.R;
 import com.android.systemui.statusbar.policy.DataSaverController;
 import com.android.systemui.statusbar.policy.HotspotController;
+import com.android.systemui.statusbar.policy.KeyguardStateController;
 
 import org.junit.After;
 import org.junit.Before;
@@ -108,7 +109,8 @@ public class HotspotTileTest extends SysuiTestCase {
                 mock(QSLogger.class),
                 mHotspotController,
                 mDataSaverController,
-                mUserManager
+                mUserManager,
+                mock(KeyguardStateController.class)
         );
 
         mTile.initialize();
