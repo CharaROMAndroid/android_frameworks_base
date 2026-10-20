@@ -30,6 +30,8 @@ import android.os.FileUtils;
 import android.os.LocaleList;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import android.text.FontConfig;
 import android.text.TextUtils;
 import android.util.ArrayMap;
@@ -72,6 +74,8 @@ final class UpdatableFontDir {
     private static final String TAG = "UpdatableFontDir";
     private static final String RANDOM_DIR_PREFIX = "~~";
 
+    private static final long MAX_FONT_BYTES = 32L * 1024 * 1024;
+
     private static final String FONT_SIGNATURE_FILE = "font.fsv_sig";
     private static final String CUSTOM_FONT_MARKER_FILE = "custom.font";
     private static final String CUSTOM_FONT_FAMILY_NAME = "sans-serif";
@@ -83,7 +87,6 @@ final class UpdatableFontDir {
     private static final String CUSTOM_EMOJI_TEMP_FILE = "emoji.tmp";
     /** Holds the file name of the active custom emoji font. */
     private static final String CUSTOM_EMOJI_POINTER_FILE = "current";
-    private static final byte[] EMPTY_SIGNATURE = new byte[0];
     // Bitmap emoji sets run well past the UI font limit; iOS 26 alone is 35 MB.
     private static final long MAX_CUSTOM_EMOJI_FILE_SIZE = 128L * 1024L * 1024L;
     /** Framework string naming the lock screen clock family; the custom font never touches it. */
@@ -113,6 +116,11 @@ final class UpdatableFontDir {
         void setUpFsverity(String path) throws IOException;
 
         boolean rename(File src, File dest);
+
+        /** Rewrite unsigned input in isolation, seal it, and return a local provenance receipt. */
+        default byte[] sanitize(File file) throws IOException {
+            throw new IOException("Isolated font sanitizer not configured");
+        }
     }
 
     /** Data class to hold font file path and revision. */
@@ -564,7 +572,8 @@ final class UpdatableFontDir {
                 if (!isCustomEmojiFileName(current) || !file.isFile()) {
                     throw new IOException("Missing custom emoji font " + file);
                 }
-                FontFileInfo info = validateFontFile(file, EMPTY_SIGNATURE, true);
+                FontFileInfo info = validateFontFile(file,
+                        Files.readAllBytes(getEmojiReceiptFile(file).toPath()), true);
                 if (LEGACY_CUSTOM_EMOJI_FILE.equals(current)) {
                     writeEmojiPointer(current);
                 }
@@ -588,7 +597,7 @@ final class UpdatableFontDir {
             try (FileOutputStream out = new FileOutputStream(tempFile)) {
                 long copied = FileUtils.copy(fd, out.getFD(), MAX_CUSTOM_EMOJI_FILE_SIZE + 1,
                         null, null, null);
-                if (copied > MAX_CUSTOM_EMOJI_FILE_SIZE) {
+                if (copied <= 0 || copied > MAX_CUSTOM_EMOJI_FILE_SIZE) {
                     throw new SystemFontException(
                             FontManager.RESULT_ERROR_INVALID_FONT_FILE,
                             "Custom emoji font exceeds 128 MiB.");
@@ -598,9 +607,12 @@ final class UpdatableFontDir {
                         FontManager.RESULT_ERROR_FAILED_TO_WRITE_FONT_FILE,
                         "Failed to write custom emoji font", e);
             }
+            final byte[] receipt;
             try {
-                // Do not parse the font file before setting up fs-verity.
-                mFsverityUtil.setUpFsverity(tempFile.getAbsolutePath());
+                receipt = mFsverityUtil.sanitize(tempFile);
+                if (!FontSanitizationReceipt.isReceipt(receipt)) {
+                    throw new IOException("Sanitizer did not provide an output receipt");
+                }
             } catch (IOException e) {
                 throw new SystemFontException(
                         FontManager.RESULT_ERROR_VERIFICATION_FAILURE,
@@ -613,7 +625,7 @@ final class UpdatableFontDir {
                         FontManager.RESULT_ERROR_FAILED_TO_WRITE_FONT_FILE,
                         "Failed to change the custom emoji font file mode to 644", e);
             }
-            validateFontFile(tempFile, EMPTY_SIGNATURE, true);
+            validateFontFile(tempFile, receipt, true);
             try {
                 mParser.tryToCreateTypeface(tempFile);
             } catch (Throwable t) {
@@ -626,7 +638,16 @@ final class UpdatableFontDir {
                         FontManager.RESULT_ERROR_FAILED_TO_WRITE_FONT_FILE,
                         "Failed to move custom emoji font into place");
             }
-            FontFileInfo info = validateFontFile(target, EMPTY_SIGNATURE, true);
+            FontFileInfo info = validateFontFile(target, receipt, true);
+            try (FileOutputStream out = new FileOutputStream(getEmojiReceiptFile(target))) {
+                Os.fchmod(out.getFD(), 0600);
+                out.write(receipt);
+                out.getFD().sync();
+            } catch (IOException | ErrnoException e) {
+                throw new SystemFontException(
+                        FontManager.RESULT_ERROR_FAILED_TO_WRITE_FONT_FILE,
+                        "Failed to persist sanitized emoji receipt", e);
+            }
             writeEmojiPointer(target.getName());
             // The previous file is left for deleteStaleEmojiFiles() at next boot.
             mCustomEmoji = info;
@@ -636,6 +657,7 @@ final class UpdatableFontDir {
             if (!success) {
                 tempFile.delete();
                 target.delete();
+                getEmojiReceiptFile(target).delete();
             }
         }
     }
@@ -744,6 +766,10 @@ final class UpdatableFontDir {
         getEmojiPointerFile().delete();
     }
 
+    private static File getEmojiReceiptFile(File font) {
+        return new File(font.getParentFile(), font.getName() + ".receipt");
+    }
+
     private void deleteStaleEmojiFiles() {
         File[] files = mEmojiDir.listFiles();
         if (files == null) {
@@ -754,7 +780,8 @@ final class UpdatableFontDir {
             if (name.startsWith(CUSTOM_EMOJI_POINTER_FILE)) {
                 continue; // The pointer and AtomicFile's own backup files.
             }
-            if (mCustomEmoji != null && file.equals(mCustomEmoji.getFile())) {
+            if (mCustomEmoji != null && (file.equals(mCustomEmoji.getFile())
+                    || file.equals(getEmojiReceiptFile(mCustomEmoji.getFile())))) {
                 continue;
             }
             if (!file.delete()) {
@@ -991,6 +1018,23 @@ final class UpdatableFontDir {
     private FontFileInfo installFontFile(
             FileDescriptor fd, byte[] pkcs7Signature, boolean isCustomFont)
             throws SystemFontException {
+        // Local receipts authenticate files already sanitized by this service, never raw uploads.
+        if (pkcs7Signature == null || FontSanitizationReceipt.isReceipt(pkcs7Signature)) {
+            throw new SystemFontException(FontManager.RESULT_ERROR_VERIFICATION_FAILURE,
+                    "Invalid upload signature");
+        }
+        final long maxBytes = isCustomFont ? MAX_CUSTOM_FONT_FILE_SIZE : MAX_FONT_BYTES;
+        try {
+            StructStat stat = Os.fstat(fd);
+            if (!OsConstants.S_ISREG(stat.st_mode)
+                    || stat.st_size <= 0 || stat.st_size > maxBytes) {
+                throw new SystemFontException(FontManager.RESULT_ERROR_INVALID_FONT_FILE,
+                        "Font must be a nonempty regular file within the size limit");
+            }
+        } catch (ErrnoException e) {
+            throw new SystemFontException(FontManager.RESULT_ERROR_INVALID_FONT_FILE,
+                    "Could not stat font", e);
+        }
         File newDir = getRandomDir(mFilesDir);
         if (!newDir.mkdir()) {
             throw new SystemFontException(
@@ -1009,14 +1053,12 @@ final class UpdatableFontDir {
         try {
             File tempNewFontFile = new File(newDir, "font.ttf");
             try (FileOutputStream out = new FileOutputStream(tempNewFontFile)) {
-                long copied = isCustomFont
-                        ? FileUtils.copy(fd, out.getFD(), MAX_CUSTOM_FONT_FILE_SIZE + 1,
-                                null, null, null)
-                        : FileUtils.copy(fd, out.getFD());
-                if (isCustomFont && copied > MAX_CUSTOM_FONT_FILE_SIZE) {
-                    throw new SystemFontException(
-                            FontManager.RESULT_ERROR_INVALID_FONT_FILE,
-                            "Custom font exceeds 64 MiB.");
+                // Bound the actual copy as well as fstat, including concurrent growth.
+                long copied = FileUtils.copy(fd, out.getFD(), maxBytes + 1,
+                        null, null, null);
+                if (copied <= 0 || copied > maxBytes) {
+                    throw new SystemFontException(FontManager.RESULT_ERROR_INVALID_FONT_FILE,
+                            "Font size outside allowed range");
                 }
             } catch (IOException e) {
                 throw new SystemFontException(
@@ -1024,13 +1066,26 @@ final class UpdatableFontDir {
                         "Failed to write font file to storage.", e);
             }
             try {
-                // Do not parse font file before setting up fs-verity.
-                // setUpFsverity throws IOException if failed.
-                mFsverityUtil.setUpFsverity(tempNewFontFile.getAbsolutePath());
+                if (isCustomFont || pkcs7Signature.length == 0) {
+                    // Raw custom input must never reach any native parser in system_server.
+                    // Replace it with only the isolated worker's rewritten, sealed output.
+                    pkcs7Signature = mFsverityUtil.sanitize(tempNewFontFile);
+                    if (!FontSanitizationReceipt.isReceipt(pkcs7Signature)) {
+                        throw new IOException("Sanitizer did not provide an output receipt");
+                    }
+                } else {
+                    mFsverityUtil.setUpFsverity(tempNewFontFile.getAbsolutePath());
+                }
             } catch (IOException e) {
-                throw new SystemFontException(
-                        FontManager.RESULT_ERROR_VERIFICATION_FAILURE,
-                        "Failed to setup fs-verity.", e);
+                throw new SystemFontException(FontManager.RESULT_ERROR_VERIFICATION_FAILURE,
+                        "Could not sanitize and seal font", e);
+            }
+            // Both provider signatures and locally issued sanitized-output receipts must be
+            // verified BEFORE buildFontFileName's native metadata parsing, including on reboot.
+            if (!mFsverityUtil.isFromTrustedProvider(
+                    tempNewFontFile.getAbsolutePath(), pkcs7Signature)) {
+                throw new SystemFontException(FontManager.RESULT_ERROR_VERIFICATION_FAILURE,
+                        "Font authentication failed");
             }
             String fontFileName;
             try {
@@ -1040,7 +1095,10 @@ final class UpdatableFontDir {
                         FontManager.RESULT_ERROR_INVALID_FONT_FILE,
                         "Failed to read PostScript name from font file", e);
             }
-            if (fontFileName == null) {
+            if (fontFileName == null || fontFileName.isEmpty()
+                    || fontFileName.equals(".") || fontFileName.equals("..")
+                    || fontFileName.indexOf('/') >= 0 || fontFileName.indexOf('\\') >= 0
+                    || fontFileName.indexOf('\0') >= 0) {
                 throw new SystemFontException(
                         FontManager.RESULT_ERROR_INVALID_FONT_NAME,
                         "Failed to read PostScript name from font file");
@@ -1270,10 +1328,9 @@ final class UpdatableFontDir {
     private FontFileInfo validateFontFile(
             File file, byte[] pkcs7Signature, boolean isCustomFont)
             throws SystemFontException {
-        boolean verified = isCustomFont
-                ? mFsverityUtil.hasFsverity(file.getAbsolutePath())
-                : mFsverityUtil.isFromTrustedProvider(file.getAbsolutePath(), pkcs7Signature);
-        if (!verified) {
+        if (pkcs7Signature == null || pkcs7Signature.length == 0
+                || (isCustomFont && !FontSanitizationReceipt.isReceipt(pkcs7Signature))
+                || !mFsverityUtil.isFromTrustedProvider(file.getAbsolutePath(), pkcs7Signature)) {
             throw new SystemFontException(
                     FontManager.RESULT_ERROR_VERIFICATION_FAILURE,
                     (isCustomFont ? "Font validation failed. Fs-verity is not enabled: "
