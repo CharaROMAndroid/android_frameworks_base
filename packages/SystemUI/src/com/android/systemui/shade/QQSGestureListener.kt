@@ -81,14 +81,14 @@ class QQSGestureListener @Inject constructor(
                 e.getY() < quickQsOffsetHeight &&
                 !falsingManager.isFalseDoubleTap
         ) {
-            powerManager.goToSleep(e.getEventTime())
+            powerManager.goToSleep(e.getEventTime(), PowerManager.GO_TO_SLEEP_REASON_POWER_BUTTON, 0)
             return true
         } else if (!statusBarStateController.isDozing &&
             lockscreenDT2SEnabled &&
             statusBarStateController.getState() == StatusBarState.KEYGUARD &&
             !centralSurfaces.isBouncerShowing()            
         ) {
-            powerManager.goToSleep(e.getEventTime())
+            powerManager.goToSleep(e.getEventTime(), PowerManager.GO_TO_SLEEP_REASON_POWER_BUTTON, 0)
             return true
         }
         return false
