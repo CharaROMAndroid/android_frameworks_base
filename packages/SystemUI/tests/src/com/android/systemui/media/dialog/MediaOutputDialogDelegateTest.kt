@@ -23,6 +23,8 @@ import android.os.Bundle
 import android.permission.flags.Flags.FLAG_ACCESS_LOCAL_NETWORK_PERMISSION_ENABLED
 import android.platform.test.annotations.RequiresFlagsEnabled
 import android.testing.TestableLooper
+import android.view.Gravity
+import android.view.WindowInsets
 import android.view.View
 import android.widget.Button
 import android.widget.ImageView
@@ -80,6 +82,23 @@ class MediaOutputDialogDelegateTest : SysuiTestCase() {
         val kosmos = testKosmos()
         dialogTransitionAnimator = kosmos.dialogTransitionAnimator
         systemUIDialogFactory = kosmos.systemUIDialogDotFactory
+    }
+
+    @Test
+    fun onCreate_outputSheet_hasTitleAndBottomGravity() {
+        mediaOutputDialogDelegate = createDelegate()
+        val dialog = mediaOutputDialogDelegate.createDialog()
+        mediaOutputDialogDelegate.onCreate(dialog, Bundle())
+
+        val title = mediaOutputDialogDelegate.mDialogView
+            .requireViewById<TextView>(R.id.media_output_sheet_title)
+        assertThat(title.text.toString())
+            .isEqualTo(mContext.getString(R.string.media_output_sheet_title))
+        assertThat(title.isAccessibilityHeading).isTrue()
+        assertThat(dialog.window!!.attributes.gravity)
+            .isEqualTo(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        assertThat(dialog.window!!.attributes.fitInsetsTypes and WindowInsets.Type.navigationBars())
+            .isEqualTo(WindowInsets.Type.navigationBars())
     }
 
     @Test

@@ -5062,4 +5062,6 @@
     <!-- Accessibility label for the thumbs down button on attribution dialog. [CHAR_LIMIT=NONE] -->
     <string name="ace_attribution_thumbs_down_button_accessibility_description">Thumbs down feedback button</string>
 
+    <!-- Title of the media output device bottom sheet. -->
+    <string name="media_output_sheet_title">Play media on</string>
 </resources>

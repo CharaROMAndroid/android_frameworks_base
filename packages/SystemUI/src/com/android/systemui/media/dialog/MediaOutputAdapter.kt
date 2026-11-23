@@ -152,6 +152,9 @@ class MediaOutputAdapter(controller: MediaSwitchingController) :
 
         @VisibleForTesting val mStatusIcon: ImageView = view.requireViewById(R.id.status_icon)
 
+        private val mSelectedDeviceIcon: ImageView =
+            view.requireViewById(R.id.selected_device_icon)
+
         @VisibleForTesting val mGroupButton: ImageButton = view.requireViewById(R.id.group_button)
 
         @VisibleForTesting val mDivider: View = view.requireViewById(R.id.divider)
@@ -200,6 +203,8 @@ class MediaOutputAdapter(controller: MediaSwitchingController) :
             mGroupButton.visibility = GONE
             mOngoingSessionButton.visibility = GONE
             mStatusIcon.visibility = GONE
+            mSelectedDeviceIcon.visibility = GONE
+            mMainContent.isSelected = false
             mLoadingIndicator.visibility = GONE
             mDivider.visibility = GONE
             mSubTitleText.visibility = GONE
@@ -222,13 +227,16 @@ class MediaOutputAdapter(controller: MediaSwitchingController) :
             val colorTheme = ColorTheme(fixedVolumeConnected, contentAlpha)
             updateItemBackground()
             updateTitle(device.name, connectionState, colorTheme)
-            updateTitleIcon(device, connectionState, restrictVolumeAdjustment, colorTheme)
+            updateTitleIcon(device, colorTheme)
             updateSubtitle(subtitle, colorTheme)
             updateSeekBar(device, connectionState, restrictVolumeAdjustment, colorTheme)
             updateEndArea(device, connectionState, groupStatus, ongoingSessionStatus, colorTheme)
             updateLoadingIndicator(connectionState, colorTheme)
             updateDeviceStatusIcon(deviceStatusIcon, colorTheme)
             updateContentBackground(fixedVolumeConnected, colorTheme)
+            mMainContent.isSelected = connectionState == CONNECTED
+            mSelectedDeviceIcon.visibility = if (connectionState == CONNECTED) VISIBLE else GONE
+            mSelectedDeviceIcon.imageTintList = ColorStateList.valueOf(colorTheme.iconColor)
             updateContentClickListener(clickListener)
             updateContentStateDescription(connectionState)
         }
@@ -276,7 +284,12 @@ class MediaOutputAdapter(controller: MediaSwitchingController) :
         }
 
         private fun updateContentPadding(verticalPadding: Float) {
-            mMainContent.setPadding(0, verticalPadding.toInt(), 0, verticalPadding.toInt())
+            mMainContent.setPaddingRelative(
+                mMainContent.paddingStart,
+                verticalPadding.toInt(),
+                mMainContent.paddingEnd,
+                verticalPadding.toInt(),
+            )
         }
 
         private fun updateLayoutForSlider(showSlider: Boolean) {
@@ -487,21 +500,12 @@ class MediaOutputAdapter(controller: MediaSwitchingController) :
                 if (sliderVolume == mSlider.valueTo.toInt()) deviceDrawable else null
         }
 
-        private fun updateTitleIcon(
-            device: MediaDevice,
-            connectionState: ConnectionState,
-            restrictVolumeAdjustment: Boolean,
-            colorTheme: ColorTheme,
-        ) {
-            if (connectionState == CONNECTED && !restrictVolumeAdjustment) {
-                mTitleIcon.visibility = GONE
-            } else {
-                mTitleIcon.imageTintList = ColorStateList.valueOf(colorTheme.iconColor)
-                val drawable = mController.getDeviceIconDrawable(device)
-                mTitleIcon.setImageDrawable(drawable)
-                mTitleIcon.visibility = VISIBLE
-                mTitleIcon.alpha = colorTheme.contentAlpha
-            }
+        private fun updateTitleIcon(device: MediaDevice, colorTheme: ColorTheme) {
+            // Keep the route icon in the row even when its volume slider is visible below.
+            mTitleIcon.imageTintList = ColorStateList.valueOf(colorTheme.iconColor)
+            mTitleIcon.setImageDrawable(mController.getDeviceIconDrawable(device))
+            mTitleIcon.visibility = VISIBLE
+            mTitleIcon.alpha = colorTheme.contentAlpha
         }
 
         private fun updateDeviceStatusIcon(deviceStatusIcon: Drawable?, colorTheme: ColorTheme) {
