@@ -57,6 +57,8 @@ constructor(
         object : ControlsListingController.ControlsListingCallback {
             override fun onServicesUpdated(serviceInfos: List<ControlsServiceInfo>) {
                 if (!serviceInfos.isEmpty()) {
+                    // Restored favorites must not add a tile until a provider is available.
+                    checkMigrationToQs()
                     seedFavorites(serviceInfos)
                 }
             }
@@ -99,7 +101,6 @@ constructor(
         if (secureSettings.getInt(Settings.Secure.CONTROLS_ENABLED, 1) == 0) {
             fireControlsUpdate()
         } else {
-            checkMigrationToQs()
             controlsComponent.getControlsListingController().ifPresent {
                 it.addCallback(listingCallback)
             }

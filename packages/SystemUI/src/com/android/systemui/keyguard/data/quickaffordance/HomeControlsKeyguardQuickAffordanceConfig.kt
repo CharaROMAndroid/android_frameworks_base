@@ -32,7 +32,6 @@ import com.android.systemui.controls.management.ControlsListingController
 import com.android.systemui.controls.ui.ControlsActivity
 import com.android.systemui.controls.ui.ControlsUiController
 import com.android.systemui.dagger.SysUISingleton
-import com.android.systemui.keyguard.data.quickaffordance.KeyguardQuickAffordanceConfig.Companion.appStoreIntent
 import com.android.systemui.res.R
 import com.android.systemui.shade.ShadeDisplayAware
 import com.android.systemui.util.kotlin.getOrNull
@@ -76,31 +75,14 @@ constructor(
 
         val currentServices =
             component.getControlsListingController().getOrNull()?.getCurrentServices()
+        if (currentServices.isNullOrEmpty()) {
+            return KeyguardQuickAffordanceConfig.PickerScreenState.UnavailableOnDevice
+        }
+
         val hasFavorites =
             component.getControlsController().getOrNull()?.getFavorites()?.isNotEmpty() == true
-        val hasPanels = currentServices?.any { it.panelActivity != null } == true
-        val componentPackageName = component.getPackageName()
+        val hasPanels = currentServices.any { it.panelActivity != null }
         when {
-            currentServices.isNullOrEmpty() && !componentPackageName.isNullOrEmpty() -> {
-                // No home app installed but we know which app we want to install.
-                return disabledPickerState(
-                    explanation =
-                        context.getString(
-                            R.string.home_quick_affordance_unavailable_install_the_app
-                        ),
-                    actionText = context.getString(R.string.install_app),
-                    actionIntent = appStoreIntent(context, componentPackageName),
-                )
-            }
-            currentServices.isNullOrEmpty() && componentPackageName.isNullOrEmpty() -> {
-                // No home app installed and we don't know which app we want to install.
-                return disabledPickerState(
-                    explanation =
-                        context.getString(
-                            R.string.home_quick_affordance_unavailable_install_the_app
-                        )
-                )
-            }
             !hasFavorites && !hasPanels -> {
                 // Home app installed but no favorites selected or panel activities available.
                 val activityClass = component.getControlsUiController().get().resolveActivity()
