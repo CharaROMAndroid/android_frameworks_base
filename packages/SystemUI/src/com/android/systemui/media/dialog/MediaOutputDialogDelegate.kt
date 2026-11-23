@@ -119,7 +119,7 @@ constructor(
         mContext = dialog.context
         mDialogView = LayoutInflater.from(mContext).inflate(R.layout.media_output_dialog, null)
         val lp = dialog.window?.attributes
-        lp?.gravity = Gravity.CENTER
+        lp?.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         // Config insets to make sure the layout is above the navigation bar
         lp?.setFitInsetsTypes(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
         lp?.setFitInsetsSides(WindowInsets.Side.all())
@@ -127,7 +127,7 @@ constructor(
         dialog.window?.setAttributes(lp)
         dialog.window?.setContentView(mDialogView)
         dialog.window?.setTitle(
-            mContext.getString(R.string.media_output_dialog_accessibility_title)
+            mContext.getString(R.string.media_output_sheet_title)
         )
         dialog.window?.setType(WindowManager.LayoutParams.TYPE_STATUS_BAR_SUB_PANEL)
 
@@ -153,7 +153,8 @@ constructor(
 
         updateAppResourceIcon()
         mMediaMetadataSectionLayout.visibility =
-            if (isSmallScreenHeight()) View.GONE else View.VISIBLE
+            if (isSmallScreenHeight() || !mIncludePlaybackAndAppMetadata) View.GONE
+            else View.VISIBLE
 
         // Init device list
         mLayoutManager.isAutoMeasureEnabled = true
@@ -195,7 +196,8 @@ constructor(
         mMainThreadHandler.post {
             updateAppResourceIcon()
             mMediaMetadataSectionLayout.visibility =
-                if (isSmallScreenHeight()) View.GONE else View.VISIBLE
+                if (isSmallScreenHeight() || !mIncludePlaybackAndAppMetadata) View.GONE
+                else View.VISIBLE
         }
     }
 
@@ -358,6 +360,8 @@ constructor(
     private fun updateDialogBackgroundColor() {
         val backgroundColor = mMediaSwitchingController.getColorScheme().getSurfaceContainer()
         mDialogView.background?.setTint(backgroundColor)
+        mDialogView.requireViewById<TextView>(R.id.media_output_sheet_title)
+            .setTextColor(mMediaSwitchingController.getColorScheme().getOnSurface())
         mDeviceListLayout.setBackgroundColor(backgroundColor)
     }
 

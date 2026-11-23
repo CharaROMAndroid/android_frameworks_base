@@ -21,6 +21,7 @@ import android.platform.test.annotations.DisableFlags
 import android.platform.test.annotations.EnableFlags
 import android.testing.TestableLooper.RunWithLooper
 import android.text.BidiFormatter
+import android.view.View
 import android.view.View.GONE
 import android.view.View.VISIBLE
 import android.widget.LinearLayout
@@ -170,6 +171,9 @@ class MediaOutputAdapterTest : SysuiTestCase() {
             assertThat(mTitleText.visibility).isEqualTo(VISIBLE)
             assertThat(mTitleText.text.toString()).isEqualTo(TEST_DEVICE_NAME_2)
             assertThat(mSlider.visibility).isEqualTo(GONE)
+            assertThat(mMainContent.isSelected).isFalse()
+            assertThat(itemView.requireViewById<View>(R.id.selected_device_icon).visibility)
+                .isEqualTo(GONE)
             assertThat(mMainContent.stateDescription).isNull()
         }
     }
@@ -180,10 +184,13 @@ class MediaOutputAdapterTest : SysuiTestCase() {
         updateAdapterWithDevices(listOf(mMediaDevice1))
 
         createAndBindDeviceViewHolder(position = 0).apply {
-            assertThat(mTitleIcon.visibility).isEqualTo(GONE)
+            assertThat(mTitleIcon.visibility).isEqualTo(VISIBLE)
             assertThat(mTitleText.visibility).isEqualTo(VISIBLE)
             assertThat(mTitleText.text.toString()).isEqualTo(TEST_DEVICE_NAME_1)
             assertThat(mSlider.visibility).isEqualTo(VISIBLE)
+            assertThat(mMainContent.isSelected).isTrue()
+            assertThat(itemView.requireViewById<View>(R.id.selected_device_icon).visibility)
+                .isEqualTo(VISIBLE)
             assertThat(mMainContent.stateDescription.toString())
                 .isEqualTo(mContext.getString(R.string.media_output_item_connected_state))
         }

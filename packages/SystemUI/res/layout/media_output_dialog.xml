@@ -23,6 +23,20 @@
     android:background="@drawable/media_output_dialog_background"
     android:orientation="vertical">
 
+    <TextView
+        android:id="@+id/media_output_sheet_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingStart="@dimen/dialog_side_padding"
+        android:paddingEnd="@dimen/dialog_side_padding"
+        android:paddingTop="24dp"
+        android:paddingBottom="16dp"
+        android:accessibilityHeading="true"
+        android:fontFamily="variable-headline-small"
+        android:textSize="24sp"
+        android:text="@string/media_output_sheet_title"
+        android:textColor="@color/media_dialog_on_surface" />
+
     <LinearLayout
         android:id="@+id/media_metadata_section"
         android:layout_width="match_parent"
