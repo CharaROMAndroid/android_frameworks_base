@@ -170,7 +170,7 @@ class HomeControlsKeyguardQuickAffordanceConfigParameterizedStateTest : SysuiTes
         assertThat(underTest.getPickerScreenState())
             .isInstanceOf(
                 when {
-                    !isFeatureEnabled ->
+                    !isFeatureEnabled || !hasServiceInfos ->
                         KeyguardQuickAffordanceConfig.PickerScreenState.UnavailableOnDevice::class
                             .java
                     hasServiceInfos && (hasFavorites || hasPanels) ->

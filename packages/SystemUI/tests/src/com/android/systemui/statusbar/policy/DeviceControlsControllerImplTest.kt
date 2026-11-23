@@ -134,6 +134,20 @@ class DeviceControlsControllerImplTest : SysuiTestCase() {
     }
 
     @Test
+    fun testRestoredFavoritesWaitForProviderInstallation() {
+        `when`(controlsController.getFavorites()).thenReturn(listOf(structureInfo))
+        controller.setCallback(callback)
+
+        verify(controlsListingController).addCallback(capture(listingCallbackCaptor))
+        verify(callback, never()).onControlsUpdate(anyInt())
+        listingCallbackCaptor.value.onServicesUpdated(emptyList())
+        verify(callback, never()).onControlsUpdate(anyInt())
+
+        listingCallbackCaptor.value.onServicesUpdated(listOf(controlsServiceInfo))
+        verify(callback).onControlsUpdate(QS_PRIORITY_POSITION)
+    }
+
+    @Test
     fun testCallbackWithNullValueWhenSettingIsDisabled() {
         `when`(secureSettings.getInt(Settings.Secure.CONTROLS_ENABLED, 1)).thenReturn(0)
         controller.setCallback(callback)

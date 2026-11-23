@@ -160,7 +160,25 @@ class DeviceControlsTileTest : SysuiTestCase() {
 
     @Test
     fun testAvailable() {
+        `when`(controlsListingController.getCurrentServices()).thenReturn(listOf(serviceInfo))
         assertThat(tile.isAvailable).isTrue()
+    }
+
+    @Test
+    fun testNotAvailableWithoutProvider() {
+        `when`(controlsListingController.getCurrentServices()).thenReturn(emptyList())
+
+        assertThat(tile.isAvailable).isFalse()
+    }
+
+    @Test
+    fun testAvailabilityTracksProviderInstallationAndRemoval() {
+        `when`(controlsListingController.getCurrentServices())
+            .thenReturn(emptyList(), listOf(serviceInfo), emptyList())
+
+        assertThat(tile.isAvailable).isFalse()
+        assertThat(tile.isAvailable).isTrue()
+        assertThat(tile.isAvailable).isFalse()
     }
 
     @Test
