@@ -15728,6 +15728,14 @@ public final class Settings {
          * @hide
          */
         public static final String SPOOF_TRICKYSTORE_PATCH = "spoof_trickystore_patch";
+
+        /**
+         * Device-local duress migration repair state for this user. System UID only.
+         * Never backed up or restored. 1 requires a credential reset, 0 is clear.
+         * @hide
+         */
+        public static final String CHARAROM_DURESS_MIGRATION_REQUIRED =
+                "chararom_duress_migration_required";
     }
 
     /**

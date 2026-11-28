@@ -978,6 +978,10 @@ public class SettingsBackupAgent extends BackupAgentHelper {
         int restoredSettingsCount = 0;
         boolean selectedSpellCheckerRestored = false;
         for (String key : allowlist.mSettingsAllowlist) {
+            // Local covert repair state is never restored, even from old payloads.
+            if (Settings.Secure.CHARAROM_DURESS_MIGRATION_REQUIRED.equals(key)) {
+                continue;
+            }
             boolean isBlockedBySystem = blockedSettings != null && blockedSettings.contains(key);
             if (isBlockedBySystem || isBlockedByDynamicList(dynamicBlockList, contentUri,  key)) {
                 Log.i(
@@ -1419,6 +1423,10 @@ public class SettingsBackupAgent extends BackupAgentHelper {
         final ArrayMap<String, String> cachedEntries = new ArrayMap<>();
         for (int i = 0; i < settingsCount; i++) {
             final String key = settings[i];
+            // Also exclude it if a future/device-specific allowlist adds the key.
+            if (Settings.Secure.CHARAROM_DURESS_MIGRATION_REQUIRED.equals(key)) {
+                continue;
+            }
 
             // If the value not cached, let us look it up.
             String value = null;

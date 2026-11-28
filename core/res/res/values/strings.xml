@@ -7320,4 +7320,9 @@
     <string name="do_not_disturb_sync_notification_title">Do not disturb</string>
     <!-- Notification content for Do not disturb sync [CHAR LIMIT=NONE] -->
     <string name="do_not_disturb_sync_notification_content">Synced from your nearby device</string>
+    <!-- One-time duress migration notices, hidden on the lock screen. -->
+    <string name="duress_migration_success_title">Duress credentials upgraded</string>
+    <string name="duress_migration_success_message">Your Duress credentials were automatically upgraded to a new secure format. No further action is required.</string>
+    <string name="duress_migration_failure_title">Reset your Duress credentials</string>
+    <string name="duress_migration_failure_message">Automatic migration failed after changes to the Duress credential architecture. Reset your Duress credentials in Settings.</string>
 </resources>
