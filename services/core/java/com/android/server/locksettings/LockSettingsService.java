@@ -114,8 +114,11 @@ import android.os.UserManager;
 import android.os.RecoverySystem;
 import android.os.storage.IStorageManager;
 import android.os.storage.StorageManager;
+import android.os.storage.DiskInfo;
+import android.os.storage.VolumeInfo;
 import android.provider.Settings;
 import android.security.AndroidKeyStoreMaintenance;
+import android.security.Scrypt;
 import android.security.KeyStoreAuthorization;
 import android.security.keystore.KeyProperties;
 import android.security.keystore.recovery.KeyChainProtectionParams;
@@ -179,11 +182,13 @@ import java.security.InvalidKeyException;
 import java.security.KeyStore;
 import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.security.UnrecoverableKeyException;
 import java.security.cert.CertificateException;
 import java.text.SimpleDateFormat;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.Enumeration;
 import java.util.List;
@@ -765,6 +770,9 @@ public class LockSettingsService extends ILockSettings.Stub {
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_USER_STARTING);
         filter.addAction(Intent.ACTION_LOCALE_CHANGED);
+        filter.addAction(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
+        filter.addAction(Intent.ACTION_USER_UNLOCKED);
         injector.getContext().registerReceiverAsUser(mBroadcastReceiver, UserHandle.ALL, filter,
                 null, null);
 
@@ -979,6 +987,22 @@ public class LockSettingsService extends ILockSettings.Stub {
             if (Intent.ACTION_USER_STARTING.equals(intent.getAction())) {
                 final int userHandle = intent.getIntExtra(Intent.EXTRA_USER_HANDLE, 0);
                 mStorage.prefetchUser(userHandle);
+            } else if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                mHandler.post(() -> {
+                    try {
+                        for (UserInfo user : mUserManager.getAliveUsers()) {
+                            mNotificationManager.cancelAsUser(
+                                    DURESS_NOTICE_TAG, 1, UserHandle.of(user.id));
+                        }
+                    } catch (Throwable t) {
+                        Slog.w(TAG, "Unable to dismiss duress migration notice");
+                    }
+                });
+            } else if (Intent.ACTION_USER_PRESENT.equals(intent.getAction())
+                    || Intent.ACTION_USER_UNLOCKED.equals(intent.getAction())) {
+                final int userId = intent.getIntExtra(Intent.EXTRA_USER_HANDLE,
+                        ActivityManager.getCurrentUser());
+                maybeShowDuressMigrationNotification(userId);
             } else if (Intent.ACTION_LOCALE_CHANGED.equals(intent.getAction())) {
                 updateActivatedEncryptionNotifications("locale changed");
             }
@@ -1001,6 +1025,7 @@ public class LockSettingsService extends ILockSettings.Stub {
 
         // TODO: maybe skip this for split system user mode.
         mStorage.prefetchUser(UserHandle.USER_SYSTEM);
+        scheduleDuressHashMigration();
         mBiometricDeferredQueue.systemReady(mInjector.getFingerprintManager(),
                 mInjector.getFaceManager(), mInjector.getBiometricManager());
 
@@ -1505,14 +1530,333 @@ public class LockSettingsService extends ILockSettings.Stub {
     // Based on GrapheneOS duress password implementation
     // Reference: https://github.com/GrapheneOS/platform_packages_apps_Settings/commit/0a49b2cb8931c200d0234ccc17cecbedca02ce3c
 
+    // v2 fixes the KDF parameters as part of the storage version. Match the AOSP
+    // SyntheticPasswordManager LSKF stretching parameters (N=512, r=8, p=2).
+    // Unlike the real LSKF, these hashes have no hardware rate limiting. A long
+    // duress password is still preferable to a short PIN against offline attacks.
+    private static final String DURESS_HASH_VERSION = "v2";
+    private static final String DURESS_WRAPPED_HASH_VERSION = "v1w";
+    private static final String DURESS_MIGRATION_NOTICE_KEY = "duress_hash_migration_notice";
+    private static final int DURESS_NOTICE_NONE = 0;
+    private static final int DURESS_NOTICE_PENDING = 1;
+    private static final int DURESS_NOTICE_SUCCESS = 2;
+    private static final int DURESS_NOTICE_FAILURE = 3;
+    private static final int DURESS_NOTICE_SHOWN = 4;
+    private static final String DURESS_NOTICE_TAG = "DuressHashMigration";
+    // Failure reminders may recur next boot, but not at each unlock this boot.
+    private final Set<Integer> mDuressFailureNoticePosted = new ArraySet<>();
+    // Credential records and the notice journal are local LockSettingsStorage data.
+    // Only these are accessed under this lock. All external services are called
+    // by serialized handler work, with a generation recheck after IPC.
+    private long mDuressCredentialGeneration;
+    // Guarded by mDuressCredentialLock. Unlock callbacks defer while wrapping.
+    private final Set<Integer> mDuressMigrationsInProgress = new ArraySet<>();
+    private final SecureRandom mDuressSecureRandom = new SecureRandom();
+    private final Object mDuressCredentialLock = new Object();
+    private static final int DURESS_SALT_LENGTH = 32;
+    private static final int DURESS_HASH_LENGTH = 32;
+    private static final long DURESS_FORMAT_TIMEOUT_MS = 30_000;
+
+    private byte[] deriveDuressHash(LockscreenCredential credential, byte[] salt) {
+        return deriveDuressHash(credential.getCredential(), salt);
+    }
+
+    private byte[] deriveDuressHash(byte[] input, byte[] salt) {
+        return new Scrypt().scrypt(input, salt, 512, 8, 2, DURESS_HASH_LENGTH);
+    }
+
     private String hashCredential(LockscreenCredential credential) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(credential.getCredential());
-            return Base64.encodeToString(hash, Base64.NO_WRAP);
-        } catch (NoSuchAlgorithmException e) {
-            Slog.e(TAG, "Failed to hash credential", e);
+        if (credential == null || credential.isNone() || credential.getCredential().length == 0) {
             return null;
+        }
+        return encodeDuressHash(DURESS_HASH_VERSION, credential.getCredential());
+    }
+
+    private String encodeDuressHash(String version, byte[] input) {
+        byte[] salt = new byte[DURESS_SALT_LENGTH];
+        mDuressSecureRandom.nextBytes(salt);
+        byte[] hash = null;
+        try {
+            hash = deriveDuressHash(input, salt);
+            return version + ":" + Base64.encodeToString(salt, Base64.NO_WRAP)
+                    + ":" + Base64.encodeToString(hash, Base64.NO_WRAP);
+        } finally {
+            if (hash != null) Arrays.fill(hash, (byte) 0);
+            Arrays.fill(salt, (byte) 0);
+        }
+    }
+
+    private void scheduleDuressHashMigration() {
+        try {
+            // Enumerate actual users. Never copy the historical owner records into
+            // other users. KDF work stays off the boot thread and LSS handler.
+            new Thread(() -> {
+                try {
+                    for (UserInfo user : mUserManager.getAliveUsers()) {
+                        migrateDuressHashesAndRecordNotice(user.id);
+                    }
+                } catch (Throwable t) {
+                    Slog.w(TAG, "Unable to finish duress migration scheduling");
+                }
+            }, "DuressHashMigration").start();
+        } catch (Throwable t) {
+            Slog.w(TAG, "Unable to schedule duress hash migration; will retry next boot");
+        }
+    }
+
+    private boolean isLegacyDuressHash(String value) {
+        return value != null && value.indexOf(':') < 0;
+    }
+
+    private boolean isDuressMigrationRequired(int userId) {
+        long token = Binder.clearCallingIdentity();
+        try {
+            return Settings.Secure.getIntForUser(mContext.getContentResolver(),
+                    Settings.Secure.CHARAROM_DURESS_MIGRATION_REQUIRED, 0, userId) != 0;
+        } finally {
+            Binder.restoreCallingIdentity(token);
+        }
+    }
+
+    private void setDuressMigrationRequired(boolean required, int userId) {
+        long token = Binder.clearCallingIdentity();
+        try {
+            if (isDuressMigrationRequired(userId) == required) return;
+            if (!Settings.Secure.putIntForUser(mContext.getContentResolver(),
+                    Settings.Secure.CHARAROM_DURESS_MIGRATION_REQUIRED,
+                    required ? 1 : 0, userId)) {
+                throw new IllegalStateException("Unable to persist duress migration state");
+            }
+        } finally {
+            Binder.restoreCallingIdentity(token);
+        }
+    }
+
+    // Local storage only. Caller holds mDuressCredentialLock for a coherent pair.
+    private boolean hasAnyLegacyDuressHash(int userId) {
+        boolean pinLegacy = isLegacyDuressHash(
+                mStorage.getString(DURESS_PIN_HASH_KEY, null, userId));
+        boolean passwordLegacy = isLegacyDuressHash(
+                mStorage.getString(DURESS_PASSWORD_HASH_KEY, null, userId));
+        return pinLegacy || passwordLegacy;
+    }
+
+    // Called under the local lock, after the requested credential writes/deletions succeed.
+    private void clearDuressMigrationRequiredAfterCredentialChange(int userId) {
+        if (mStorage.getInt(DURESS_MIGRATION_NOTICE_KEY, DURESS_NOTICE_NONE, userId)
+                != DURESS_NOTICE_NONE) {
+            mStorage.setInt(DURESS_MIGRATION_NOTICE_KEY, DURESS_NOTICE_SHOWN, userId);
+        }
+    }
+
+    private void migrateDuressHashesAndRecordNotice(int userId) {
+        synchronized (mDuressCredentialLock) {
+            if (!mDuressMigrationsInProgress.add(userId)) return;
+            mDuressCredentialGeneration++;
+        }
+        try {
+            try {
+                synchronized (mDuressCredentialLock) {
+                    if (hasAnyLegacyDuressHash(userId)
+                            && mStorage.getInt(DURESS_MIGRATION_NOTICE_KEY,
+                                    DURESS_NOTICE_NONE, userId) == DURESS_NOTICE_NONE) {
+                        mStorage.setInt(DURESS_MIGRATION_NOTICE_KEY, DURESS_NOTICE_PENDING, userId);
+                    }
+                }
+            } catch (Throwable t) {
+                Slog.w(TAG, "Unable to record duress migration notice eligibility");
+            }
+            // Failure of one credential or the journal must not block the other.
+            migrateLegacyDuressHash(DURESS_PIN_HASH_KEY, userId);
+            migrateLegacyDuressHash(DURESS_PASSWORD_HASH_KEY, userId);
+        } finally {
+            synchronized (mDuressCredentialLock) {
+                mDuressMigrationsInProgress.remove(userId);
+                mDuressCredentialGeneration++;
+            }
+            maybeShowDuressMigrationNotification(userId);
+        }
+    }
+
+    private void maybeShowDuressMigrationNotification(int userId) {
+        mHandler.post(() -> reconcileDuressMigrationState(userId, true));
+    }
+
+    // Handler-only. Re-derive the flag and notice result from the credential formats,
+    // not the potentially stale Settings mirror. No Binder or service calls under
+    // mDuressCredentialLock, including calls hidden in notification construction.
+    private void reconcileDuressMigrationState(int userId, boolean showNotice) {
+        try {
+            final boolean required;
+            final int state;
+            final long generation;
+            synchronized (mDuressCredentialLock) {
+                if (mDuressMigrationsInProgress.contains(userId)) return;
+                required = hasAnyLegacyDuressHash(userId);
+                int previous = mStorage.getInt(
+                        DURESS_MIGRATION_NOTICE_KEY, DURESS_NOTICE_NONE, userId);
+                state = previous == DURESS_NOTICE_SHOWN || previous == DURESS_NOTICE_NONE
+                        ? previous : required ? DURESS_NOTICE_FAILURE : DURESS_NOTICE_SUCCESS;
+                if (state != previous) {
+                    mStorage.setInt(DURESS_MIGRATION_NOTICE_KEY, state, userId);
+                }
+                generation = mDuressCredentialGeneration;
+            }
+            // A racing setter always queues another reconciliation. Rechecking
+            // after IPC also repairs a stale write even if its queue entry ran first.
+            setDuressMigrationRequired(required, userId);
+            if (retryDuressReconciliation(userId, generation, showNotice)) return;
+            if (!required) {
+                boolean failureWasPosted = mDuressFailureNoticePosted.remove(userId);
+                // Duplicate unlock callbacks must not immediately cancel the
+                // once-only success notice just posted by the previous callback.
+                if (failureWasPosted || !showNotice) {
+                    mNotificationManager.cancelAsUser(DURESS_NOTICE_TAG, 1, UserHandle.of(userId));
+                }
+            }
+            if (retryDuressReconciliation(userId, generation, showNotice)) return;
+            if (!showNotice || (required ? mDuressFailureNoticePosted.contains(userId)
+                    : state != DURESS_NOTICE_SUCCESS)) return;
+            if (!mUserManager.isUserUnlocked(userId)) return;
+            KeyguardManager keyguard = mContext.getSystemService(KeyguardManager.class);
+            if (keyguard == null || keyguard.isDeviceLocked(userId)) return;
+            boolean success = !required;
+            CharSequence title = mContext.getText(success
+                    ? R.string.duress_migration_success_title : R.string.duress_migration_failure_title);
+            CharSequence text = mContext.getText(success
+                    ? R.string.duress_migration_success_message : R.string.duress_migration_failure_message);
+            Notification.Builder builder = new Notification.Builder(
+                    mContext, SystemNotificationChannels.SECURITY)
+                    .setSmallIcon(R.drawable.ic_lock_lockdown_round)
+                    .setContentTitle(title).setContentText(text)
+                    .setStyle(new Notification.BigTextStyle().bigText(text))
+                    .setVisibility(Notification.VISIBILITY_SECRET).setLocalOnly(true)
+                    .setOnlyAlertOnce(true).setAutoCancel(true);
+            if (!success) {
+                Intent settings = new Intent("com.android.settings.DURESS_PASSWORD_SETTINGS")
+                        .setPackage("com.android.settings")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                if (mContext.getPackageManager().resolveActivityAsUser(settings, 0, userId) != null) {
+                    builder.setContentIntent(PendingIntent.getActivityAsUser(mContext, 0, settings,
+                            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE,
+                            null, UserHandle.of(userId)));
+                }
+            }
+            Notification notification = builder.build();
+            if (retryDuressReconciliation(userId, generation, showNotice)) return;
+            final boolean changedBeforeClaim;
+            synchronized (mDuressCredentialLock) {
+                changedBeforeClaim = generation != mDuressCredentialGeneration;
+                if (!changedBeforeClaim && success) {
+                    // At most once, including across process failure after claiming.
+                    mStorage.setInt(DURESS_MIGRATION_NOTICE_KEY, DURESS_NOTICE_SHOWN, userId);
+                }
+            }
+            if (changedBeforeClaim) {
+                mHandler.post(() -> reconcileDuressMigrationState(userId, showNotice));
+                return;
+            }
+            if (!success) mDuressFailureNoticePosted.add(userId);
+            mNotificationManager.notifyAsUser(
+                    DURESS_NOTICE_TAG, 1, notification, UserHandle.of(userId));
+            retryDuressReconciliation(userId, generation, showNotice);
+        } catch (Throwable t) {
+            Slog.w(TAG, "Unable to reconcile duress migration state; will retry on unlock or boot");
+        }
+    }
+
+    private boolean retryDuressReconciliation(int userId, long generation, boolean showNotice) {
+        final boolean changed;
+        synchronized (mDuressCredentialLock) {
+            changed = generation != mDuressCredentialGeneration;
+        }
+        if (changed) mHandler.post(() -> reconcileDuressMigrationState(userId, showNotice));
+        return changed;
+    }
+
+    private void migrateLegacyDuressHash(String key, int userId) {
+        byte[] legacyHash = null;
+        try {
+            String stored = mStorage.getString(key, null, userId);
+            if (stored == null || stored.indexOf(':') >= 0) {
+                return; // Already versioned (including unknown future versions).
+            }
+            // Legacy storage was Base64(SHA-256(credential bytes)). Wrap the raw
+            // digest, not its Base64 text, without ever needing the credential.
+            legacyHash = Base64.decode(stored, Base64.NO_WRAP);
+            if (legacyHash.length != DURESS_HASH_LENGTH) {
+                Slog.w(TAG, "Invalid legacy duress hash; migration skipped");
+                return;
+            }
+            String wrapped = encodeDuressHash(DURESS_WRAPPED_HASH_VERSION, legacyHash);
+            synchronized (mDuressCredentialLock) {
+                // KDF work stays outside the lock. Never resurrect a deletion or
+                // overwrite credentials that were re-set while we were deriving.
+                if (stored.equals(mStorage.getString(key, null, userId))) {
+                    // LockSettingsStorage replaces this value in one SQLite transaction.
+                    mStorage.setString(key, wrapped, userId);
+                    mDuressCredentialGeneration++;
+                }
+            }
+        } catch (Throwable t) {
+            // Retain the original value and legacy verification on any failure.
+            Slog.w(TAG, "Duress hash migration failed; will retry next boot");
+        } finally {
+            if (legacyHash != null) {
+                Arrays.fill(legacyHash, (byte) 0);
+            }
+        }
+    }
+
+    private boolean matchesDuressCredential(LockscreenCredential credential, String stored) {
+        if (stored == null) {
+            return false;
+        }
+        byte[] hash = null;
+        byte[] legacyHash = null;
+        byte[] expected = null;
+        byte[] salt = null;
+        try {
+            boolean wrapped = stored.startsWith(DURESS_WRAPPED_HASH_VERSION + ":");
+            if (stored.startsWith(DURESS_HASH_VERSION + ":") || wrapped) {
+                String[] parts = stored.split(":", -1);
+                if (parts.length != 3) {
+                    return false;
+                }
+                salt = Base64.decode(parts[1], Base64.NO_WRAP);
+                expected = Base64.decode(parts[2], Base64.NO_WRAP);
+                if (salt.length != DURESS_SALT_LENGTH || expected.length != DURESS_HASH_LENGTH) {
+                    return false;
+                }
+                if (wrapped) {
+                    legacyHash = MessageDigest.getInstance("SHA-256")
+                            .digest(credential.getCredential());
+                    hash = deriveDuressHash(legacyHash, salt);
+                } else {
+                    hash = deriveDuressHash(credential, salt);
+                }
+            } else {
+                // Fallback while migration is pending or failed. Re-setting
+                // credentials always replaces legacy/wrapped records with v2.
+                expected = Base64.decode(stored, Base64.NO_WRAP);
+                if (expected.length != DURESS_HASH_LENGTH) {
+                    return false;
+                }
+                hash = MessageDigest.getInstance("SHA-256").digest(credential.getCredential());
+            }
+            return MessageDigest.isEqual(expected, hash);
+        } catch (IllegalArgumentException | NoSuchAlgorithmException e) {
+            Slog.e(TAG, "Invalid duress credential record", e);
+            return false;
+        } finally {
+            if (expected != null) Arrays.fill(expected, (byte) 0);
+            if (salt != null) Arrays.fill(salt, (byte) 0);
+            if (hash != null) {
+                Arrays.fill(hash, (byte) 0);
+            }
+            if (legacyHash != null) {
+                Arrays.fill(legacyHash, (byte) 0);
+            }
         }
     }
 
@@ -1526,14 +1870,26 @@ public class LockSettingsService extends ILockSettings.Stub {
      */
     public void setDuressCredentials(LockscreenCredential userCredential,
             LockscreenCredential duressPin, LockscreenCredential duressPassword) {
+        final int userId = UserHandle.getCallingUserId();
         checkWritePermission();
         String pinHash = hashCredential(duressPin);
         String passwordHash = hashCredential(duressPassword);
-        if (pinHash != null) {
-            mStorage.setString(DURESS_PIN_HASH_KEY, pinHash, 0);
-        }
-        if (passwordHash != null) {
-            mStorage.setString(DURESS_PASSWORD_HASH_KEY, passwordHash, 0);
+        try {
+            synchronized (mDuressCredentialLock) {
+                if (pinHash != null) {
+                    mStorage.setString(DURESS_PIN_HASH_KEY, pinHash, userId);
+                    mDuressCredentialGeneration++;
+                }
+                if (passwordHash != null) {
+                    mStorage.setString(DURESS_PASSWORD_HASH_KEY, passwordHash, userId);
+                    mDuressCredentialGeneration++;
+                }
+                if (pinHash != null || passwordHash != null) {
+                    clearDuressMigrationRequiredAfterCredentialChange(userId);
+                }
+            }
+        } finally {
+            mHandler.post(() -> reconcileDuressMigrationState(userId, false));
         }
         Slog.i(TAG, "Duress credentials set");
     }
@@ -1545,10 +1901,13 @@ public class LockSettingsService extends ILockSettings.Stub {
      * @return true if duress credentials exist
      */
     public boolean hasDuressCredentials(LockscreenCredential userCredential) {
+        final int userId = UserHandle.getCallingUserId();
         checkReadPermission();
-        String pinHash = mStorage.getString(DURESS_PIN_HASH_KEY, null, 0);
-        String passwordHash = mStorage.getString(DURESS_PASSWORD_HASH_KEY, null, 0);
-        return pinHash != null || passwordHash != null;
+        synchronized (mDuressCredentialLock) {
+            String pinHash = mStorage.getString(DURESS_PIN_HASH_KEY, null, userId);
+            String passwordHash = mStorage.getString(DURESS_PASSWORD_HASH_KEY, null, userId);
+            return pinHash != null || passwordHash != null;
+        }
     }
 
     /**
@@ -1557,9 +1916,18 @@ public class LockSettingsService extends ILockSettings.Stub {
      * @param userCredential The user's real credential for verification
      */
     public void deleteDuressCredentials(LockscreenCredential userCredential) {
+        final int userId = UserHandle.getCallingUserId();
         checkWritePermission();
-        mStorage.setString(DURESS_PIN_HASH_KEY, null, 0);
-        mStorage.setString(DURESS_PASSWORD_HASH_KEY, null, 0);
+        try {
+            synchronized (mDuressCredentialLock) {
+                mDuressCredentialGeneration++;
+                mStorage.setString(DURESS_PIN_HASH_KEY, null, userId);
+                mStorage.setString(DURESS_PASSWORD_HASH_KEY, null, userId);
+                clearDuressMigrationRequiredAfterCredentialChange(userId);
+            }
+        } finally {
+            mHandler.post(() -> reconcileDuressMigrationState(userId, false));
+        }
         Slog.i(TAG, "Duress credentials deleted");
     }
 
@@ -1569,22 +1937,18 @@ public class LockSettingsService extends ILockSettings.Stub {
      * @param credential The entered credential
      * @return true if credential was a duress credential (action triggered)
      */
-    private boolean checkAndHandleDuressCredential(LockscreenCredential credential) {
-        String inputHash = hashCredential(credential);
-        if (inputHash == null) {
-            return false;
+    private boolean checkAndHandleDuressCredential(LockscreenCredential credential, int userId) {
+        final String storedPinHash;
+        final String storedPasswordHash;
+        synchronized (mDuressCredentialLock) {
+            storedPinHash = mStorage.getString(DURESS_PIN_HASH_KEY, null, userId);
+            storedPasswordHash = mStorage.getString(DURESS_PASSWORD_HASH_KEY, null, userId);
         }
-
-        String storedPinHash = mStorage.getString(DURESS_PIN_HASH_KEY, null, 0);
-        String storedPasswordHash = mStorage.getString(DURESS_PASSWORD_HASH_KEY, null, 0);
-
-        boolean isDuress = false;
-        if (storedPinHash != null && MessageDigest.isEqual(storedPinHash.getBytes(), inputHash.getBytes())) {
-            isDuress = true;
-        }
-        if (storedPasswordHash != null && MessageDigest.isEqual(storedPasswordHash.getBytes(), inputHash.getBytes())) {
-            isDuress = true;
-        }
+        // Evaluate both records, preserving PIN/password matching independently of
+        // the credential type supplied by the lockscreen. Deliberate non-short-circuit
+        // | avoids skipping password verification when the PIN matches.
+        boolean isDuress = matchesDuressCredential(credential, storedPinHash)
+                | matchesDuressCredential(credential, storedPasswordHash);
 
         if (isDuress) {
             Slog.w(TAG, "Duress credential entered - triggering duress action");
@@ -1610,6 +1974,11 @@ public class LockSettingsService extends ILockSettings.Stub {
                 cryptoshredUser(user.id);
             }
             try {
+                wipeDuressPortableVolumes();
+            } catch (Throwable t) {
+                Slog.w(TAG, "Duress: portable wipe setup failed; continuing recovery wipe", t);
+            }
+            try {
                 RecoverySystem.rebootWipeUserData(mContext, false, "duress", true, true);
             } catch (Throwable t) {
                 Slog.wtf(TAG, "Duress: wipe failed, falling back to reboot", t);
@@ -1620,6 +1989,43 @@ public class LockSettingsService extends ILockSettings.Stub {
                 pm.reboot("duress");
             }
         }, "DuressWipe").start();
+    }
+
+    /** Best-effort portable-media formatting, only after every user's keys are destroyed. */
+    private void wipeDuressPortableVolumes() {
+        // Bound the wait so a wedged vold or failing card cannot indefinitely
+        // prevent the internal-data/eSIM recovery wipe. Formatting is not a
+        // guaranteed forensic erase of flash media (wear levelling/spare blocks).
+        Thread formatter = new Thread(() -> {
+            try {
+                for (VolumeInfo volume : mStorageManager.getVolumes()) {
+                    DiskInfo disk = volume.getDisk();
+                    if (volume.getType() != VolumeInfo.TYPE_PUBLIC || disk == null
+                            || !(disk.isSd() || disk.isUsb())) {
+                        continue;
+                    }
+                    try {
+                        // Include unmounted public volumes; do not repartition a
+                        // whole disk, which may also contain an adopted volume.
+                        mStorageManager.format(volume.getId());
+                    } catch (Throwable t) {
+                        Slog.w(TAG, "Duress: portable volume format failed", t);
+                    }
+                }
+            } catch (Throwable t) {
+                Slog.w(TAG, "Duress: portable volume enumeration failed", t);
+            }
+        }, "DuressPortableWipe");
+        formatter.start();
+        try {
+            formatter.join(DURESS_FORMAT_TIMEOUT_MS);
+            if (formatter.isAlive()) {
+                Slog.w(TAG, "Duress: portable format timed out; continuing recovery wipe");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            Slog.w(TAG, "Duress: portable format wait interrupted; continuing recovery wipe");
+        }
     }
 
     private void cryptoshredUser(int userId) {
@@ -2805,7 +3211,7 @@ public class LockSettingsService extends ILockSettings.Stub {
         Slogf.i(TAG, "Verifying lockscreen credential for user %d", userId);
 
         // CharaROM: Check for duress credential before normal verification
-        if (checkAndHandleDuressCredential(credential)) {
+        if (checkAndHandleDuressCredential(credential, userId)) {
             // Duress action triggered, but we still return an error to prevent unlock
             // The device should be rebooting at this point
             return VerifyCredentialResponse.OTHER_ERROR;

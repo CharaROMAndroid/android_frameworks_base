@@ -2027,6 +2027,7 @@ public class SettingsProvider extends ContentProvider {
     private boolean mutateSecureSetting(String name, String value, String tag,
             boolean makeDefault, @CanBeCURRENT @UserIdInt int requestingUserId, int operation,
             boolean forceNotify, int mode, boolean overrideableByRestore) {
+        enforceDuressMigrationStateAccess(name, SETTINGS_TYPE_SECURE);
         // Make sure the caller can change the settings.
         enforceHasAtLeastOnePermission(Manifest.permission.WRITE_SECURE_SETTINGS);
 
@@ -2546,7 +2547,18 @@ public class SettingsProvider extends ContentProvider {
         return setting.getValue();
     }
 
+    private void enforceDuressMigrationStateAccess(String settingName, int settingsType) {
+        // Enforce before legacy SDK, platform-signed, system-app and test exemptions.
+        // Settings shares the system UID, including in secondary users.
+        if (settingsType == SETTINGS_TYPE_SECURE
+                && Secure.CHARAROM_DURESS_MIGRATION_REQUIRED.equals(settingName)
+                && UserHandle.getAppId(Binder.getCallingUid()) != Process.SYSTEM_UID) {
+            throw new SecurityException("Duress migration state is system-only");
+        }
+    }
+
     private void enforceSettingReadable(String settingName, int settingsType, int userId) {
+        enforceDuressMigrationStateAccess(settingName, settingsType);
         if (UserHandle.getAppId(Binder.getCallingUid()) < Process.FIRST_APPLICATION_UID) {
             return;
         }
@@ -3965,6 +3977,10 @@ public class SettingsProvider extends ContentProvider {
         private static boolean shouldExcludeSettingFromReset(Setting setting, String prefix) {
             // If a prefix was specified, exclude settings whose names don't start with it.
             if (prefix != null && !setting.getName().startsWith(prefix)) {
+                return true;
+            }
+            // Keep repair state until duress credentials are fixed, not a generic reset.
+            if (Secure.CHARAROM_DURESS_MIGRATION_REQUIRED.equals(setting.getName())) {
                 return true;
             }
             // Never reset SECURE_FRP_MODE, as it could be abused to bypass FRP via RescueParty.
