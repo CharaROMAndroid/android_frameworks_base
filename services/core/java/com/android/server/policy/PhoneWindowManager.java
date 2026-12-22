@@ -712,7 +712,6 @@ public class PhoneWindowManager implements WindowManagerPolicy {
     private Action mEdgeLongSwipeAction;
     // Read from the input thread in ThreeFingersSwipeListener callback.
     private volatile Action mThreeFingersSwipeAction;
-    private volatile Action mQuickTapAction = QUICK_TAP_DEFAULT_ACTION;
 
     // support for activating the lock screen while the screen is on
     private HashSet<Integer> mAllowLockscreenWhenOnDisplays = new HashSet<>();
@@ -1109,9 +1108,6 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                     UserHandle.USER_ALL);
             resolver.registerContentObserver(LineageSettings.System.getUriFor(
                     LineageSettings.System.KEY_THREE_FINGERS_SWIPE_ACTION), false, this,
-                    UserHandle.USER_ALL);
-            resolver.registerContentObserver(LineageSettings.System.getUriFor(
-                    LineageSettings.System.KEY_QUICK_TAP_ACTION), false, this,
                     UserHandle.USER_ALL);
             resolver.registerContentObserver(LineageSettings.System.getUriFor(
                     LineageSettings.System.CAMERA_WAKE_SCREEN), false, this,
@@ -2423,9 +2419,9 @@ public class PhoneWindowManager implements WindowManagerPolicy {
             case PLAY_PAUSE_MUSIC:
             case CYCLE_RINGER_MODE:
             case SILENCE_CALL:
-            case SLEEP:
                 return true;
             case LAUNCH_CAMERA:
+            case SLEEP:
             case SCREENSHOT:
             case PARTIAL_SCREENSHOT:
             case POWER_MENU:
@@ -2470,12 +2466,7 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                 launchCameraAction();
                 break;
             case SLEEP:
-                if (mPowerManager.isInteractive()) {
-                    mPowerManager.goToSleep(SystemClock.uptimeMillis());
-                } else {
-                    mPowerManager.wakeUp(SystemClock.uptimeMillis(),
-                            PowerManager.WAKE_REASON_GESTURE, "android.policy:KEY_ACTION");
-                }
+                mPowerManager.goToSleep(SystemClock.uptimeMillis());
                 break;
             case LAST_APP:
                 ActionUtils.switchToLastApp(mContext, mCurrentUserId);
@@ -2546,57 +2537,6 @@ public class PhoneWindowManager implements WindowManagerPolicy {
             csm.startContextualSearch(ContextualSearchManager.ENTRYPOINT_SYSTEM_ACTION);
         } catch (Exception e) {
             Slog.w(TAG, "Failed to start contextual search", e);
-        }
-    }
-
-    private final BroadcastReceiver mQuickTapReceiver = new BroadcastReceiver() {
-        @Override
-        public void onReceive(Context context, Intent intent) {
-            if (lineageos.content.Intent.ACTION_QUICK_TAP.equals(intent.getAction())) {
-                performQuickTapAction(intent.getIntExtra(
-                        lineageos.content.Intent.EXTRA_QUICK_TAP_HAPTIC_EFFECT, -1));
-            }
-        }
-    };
-
-    private void performQuickTapAction(int hapticEffect) {
-        final Action action = mQuickTapAction;
-        if (action == Action.NOTHING) {
-            return;
-        }
-        if (canQuickTapRunWithScreenOff(action)) {
-            if (!isScreenOn() && doesQuickTapWakeForAction(action)) {
-                mPowerManager.wakeUp(SystemClock.uptimeMillis(),
-                        PowerManager.WAKE_REASON_GESTURE, "android.policy:QUICK_TAP");
-            }
-        } else if (!isScreenOn() || !canPerformKeyAction(action)) {
-            return;
-        }
-
-        final long now = SystemClock.uptimeMillis();
-        final KeyEvent event = new KeyEvent(now, now, KeyEvent.ACTION_DOWN,
-                KeyEvent.KEYCODE_SYSRQ, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
-                KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_UNKNOWN);
-        performKeyAction(action, event, LineageSettings.System.KEY_QUICK_TAP_ACTION);
-        performQuickTapHapticFeedback(action, hapticEffect);
-    }
-
-    private void performQuickTapHapticFeedback(Action action, int hapticEffect) {
-        // Cycling the ringer mode plays its own haptic.
-        if (action == Action.CYCLE_RINGER_MODE) {
-            return;
-        }
-        switch (hapticEffect) {
-            case VibrationEffect.EFFECT_TICK:
-            case VibrationEffect.EFFECT_DOUBLE_CLICK:
-            case VibrationEffect.EFFECT_HEAVY_CLICK:
-                mVibrator.vibrate(VibrationEffect.get(hapticEffect),
-                        VibrationAttributes.createForUsage(
-                                VibrationAttributes.USAGE_HARDWARE_FEEDBACK));
-                break;
-            default:
-                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, "Quick Tap");
-                break;
         }
     }
 
@@ -3753,10 +3693,6 @@ public class PhoneWindowManager implements WindowManagerPolicy {
             mThreeFingersSwipeAction = threeFingersSwipeAction;
             mThreeFingersSwipeHasAction = threeFingersSwipeAction != Action.NOTHING;
         }
-
-        mQuickTapAction = Action.fromSettings(resolver,
-                LineageSettings.System.KEY_QUICK_TAP_ACTION,
-                QUICK_TAP_DEFAULT_ACTION);
 
         mShortPressOnWindowBehavior = SHORT_PRESS_WINDOW_NOTHING;
         if (mPackageManager.hasSystemFeature(FEATURE_PICTURE_IN_PICTURE)) {
@@ -7300,10 +7236,6 @@ public class PhoneWindowManager implements WindowManagerPolicy {
         // Ensure observe happens in systemReady() since we need
         // LineageHardwareService to be up and running
         mSettingsObserver.observe();
-
-        mContext.registerReceiverAsUser(mQuickTapReceiver, UserHandle.ALL,
-                new IntentFilter(lineageos.content.Intent.ACTION_QUICK_TAP), null, mHandler,
-                Context.RECEIVER_EXPORTED);
 
         readCameraLensCoverState();
         updateUiMode();
