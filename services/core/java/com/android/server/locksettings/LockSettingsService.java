@@ -1998,7 +1998,7 @@ public class LockSettingsService extends ILockSettings.Stub {
         // guaranteed forensic erase of flash media (wear levelling/spare blocks).
         Thread formatter = new Thread(() -> {
             try {
-                for (VolumeInfo volume : mStorageManager.getVolumes()) {
+                for (VolumeInfo volume : mStorageManager.getVolumes(0)) {
                     DiskInfo disk = volume.getDisk();
                     if (volume.getType() != VolumeInfo.TYPE_PUBLIC || disk == null
                             || !(disk.isSd() || disk.isUsb())) {
