@@ -38,46 +38,11 @@ import com.android.systemui.plugins.DarkIconDispatcher;
 import com.android.systemui.plugins.DarkIconDispatcher.DarkReceiver;
 import com.android.systemui.res.R;
 import com.android.systemui.settings.UserTracker;
+import com.android.systemui.statusbar.policy.ConfigurationController;
 
 import java.util.ArrayList;
 
 public abstract class LogoImage extends ImageView implements DarkReceiver {
-
-    private static final int[] LOGO_RES_IDS = {
-            R.drawable.ic_crdroid_logo,
-            R.drawable.ic_android_logo,
-            R.drawable.ic_adidas,
-            R.drawable.ic_alien,
-            R.drawable.ic_apple_logo,
-            R.drawable.ic_avengers,
-            R.drawable.ic_batman,
-            R.drawable.ic_batman_tdk,
-            R.drawable.ic_beats,
-            R.drawable.ic_biohazard,
-            R.drawable.ic_blackberry,
-            R.drawable.ic_cannabis,
-            R.drawable.ic_emoticon_cool,
-            R.drawable.ic_emoticon_devil,
-            R.drawable.ic_fire,
-            R.drawable.ic_heart,
-            R.drawable.ic_nike,
-            R.drawable.ic_pac_man,
-            R.drawable.ic_puma,
-            R.drawable.ic_rog,
-            R.drawable.ic_spiderman,
-            R.drawable.ic_superman,
-            R.drawable.ic_windows,
-            R.drawable.ic_xbox,
-            R.drawable.ic_ghost,
-            R.drawable.ic_ninja,
-            R.drawable.ic_robot,
-            R.drawable.ic_ironman,
-            R.drawable.ic_captain_america,
-            R.drawable.ic_flash,
-            R.drawable.ic_tux_logo,
-            R.drawable.ic_ubuntu_logo,
-            R.drawable.ic_mint_logo,
-    };
 
     private final ContentObserver mSettingsObserver =
             new ContentObserver(new Handler(Looper.getMainLooper())) {
@@ -95,12 +60,21 @@ public abstract class LogoImage extends ImageView implements DarkReceiver {
                 }
             };
 
+    // Overlay application changes the asset paths. Reload even when position/enabled stay the same.
+    private final ConfigurationController.ConfigurationListener mConfigurationListener =
+            new ConfigurationController.ConfigurationListener() {
+                @Override
+                public void onThemeChanged() {
+                    if (isLogoEnabled()) {
+                        updateLogo();
+                    }
+                }
+            };
+
     private boolean mAttached;
 
     private boolean mShowLogo;
     public int mLogoPosition;
-    private int mLogoStyle;
-    private int mLoadedStyle = -1;
     private int mTintColor = Color.WHITE;
     // Whether the status bar (disable flags, keyguard, etc.) currently allows the logo.
     private boolean mAllowedBySystem = true;
@@ -148,11 +122,9 @@ public abstract class LogoImage extends ImageView implements DarkReceiver {
         resolver.registerContentObserver(
                 Settings.System.getUriFor(Settings.System.STATUS_BAR_LOGO_POSITION),
                 false, mSettingsObserver, UserHandle.USER_ALL);
-        resolver.registerContentObserver(
-                Settings.System.getUriFor(Settings.System.STATUS_BAR_LOGO_STYLE),
-                false, mSettingsObserver, UserHandle.USER_ALL);
         Dependency.get(UserTracker.class).addCallback(
                 mUserChangedCallback, getContext().getMainExecutor());
+        Dependency.get(ConfigurationController.class).addCallback(mConfigurationListener);
         updateSettings();
 
         Dependency.get(DarkIconDispatcher.class).addDarkReceiver(this);
@@ -169,12 +141,12 @@ public abstract class LogoImage extends ImageView implements DarkReceiver {
         getContext().getContentResolver().unregisterContentObserver(mSettingsObserver);
         Dependency.get(UserTracker.class).removeCallback(mUserChangedCallback);
         Dependency.get(DarkIconDispatcher.class).removeDarkReceiver(this);
+        Dependency.get(ConfigurationController.class).removeCallback(mConfigurationListener);
     }
 
     @Override
     protected void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        mLoadedStyle = -1;
         if (isLogoEnabled()) {
             updateLogo();
         }
@@ -191,12 +163,7 @@ public abstract class LogoImage extends ImageView implements DarkReceiver {
     }
 
     public void updateLogo() {
-        final int style = (mLogoStyle >= 0 && mLogoStyle < LOGO_RES_IDS.length) ? mLogoStyle : 0;
-        if (style == mLoadedStyle) {
-            return;
-        }
-        setImageDrawable(getContext().getDrawable(LOGO_RES_IDS[style]));
-        mLoadedStyle = style;
+        setImageDrawable(getContext().getDrawable(R.drawable.ic_statusbar_logo));
     }
 
     public void updateSettings() {
@@ -205,12 +172,9 @@ public abstract class LogoImage extends ImageView implements DarkReceiver {
                 Settings.System.STATUS_BAR_LOGO, 0, UserHandle.USER_CURRENT) != 0;
         mLogoPosition = Settings.System.getIntForUser(resolver,
                 Settings.System.STATUS_BAR_LOGO_POSITION, 0, UserHandle.USER_CURRENT);
-        mLogoStyle = Settings.System.getIntForUser(resolver,
-                Settings.System.STATUS_BAR_LOGO_STYLE, 0, UserHandle.USER_CURRENT);
         if (!isLogoEnabled()) {
             animate().cancel();
             setImageDrawable(null);
-            mLoadedStyle = -1;
             setVisibility(View.GONE);
             return;
         }

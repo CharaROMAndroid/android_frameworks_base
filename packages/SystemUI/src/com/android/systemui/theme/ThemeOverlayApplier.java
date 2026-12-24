@@ -145,6 +145,9 @@ public class ThemeOverlayApplier implements Dumpable {
     static final String OVERLAY_CATEGORY_BATTERY_STYLE =
             "android.theme.customization.battery_style";
 
+    static final String OVERLAY_CATEGORY_STATUSBAR_LOGO =
+            "android.theme.customization.statusbar_logo";
+
     static final String OVERLAY_CATEGORY_UDFPS_ICON =
             "android.theme.customization.udfps_icon";
 
@@ -169,6 +172,7 @@ public class ThemeOverlayApplier implements Dumpable {
             OVERLAY_CATEGORY_BACK_GESTURE,
             OVERLAY_CATEGORY_CHARGING_ANIMATION,
             OVERLAY_CATEGORY_BATTERY_STYLE,
+            OVERLAY_CATEGORY_STATUSBAR_LOGO,
             OVERLAY_CATEGORY_UDFPS_ICON,
             OVERLAY_CATEGORY_UDFPS_ANIMATION);
 
@@ -187,6 +191,7 @@ public class ThemeOverlayApplier implements Dumpable {
             OVERLAY_CATEGORY_BACK_GESTURE,
             OVERLAY_CATEGORY_CHARGING_ANIMATION,
             OVERLAY_CATEGORY_BATTERY_STYLE,
+            OVERLAY_CATEGORY_STATUSBAR_LOGO,
             OVERLAY_CATEGORY_UDFPS_ICON,
             OVERLAY_CATEGORY_UDFPS_ANIMATION);
 
@@ -220,7 +225,8 @@ public class ThemeOverlayApplier implements Dumpable {
         mTargetPackageToCategories.put(SYSUI_PACKAGE,
                 Sets.newHashSet(OVERLAY_CATEGORY_ICON_SYSUI, OVERLAY_CATEGORY_BACK_GESTURE,
                         OVERLAY_CATEGORY_CHARGING_ANIMATION, OVERLAY_CATEGORY_BATTERY_STYLE,
-                        OVERLAY_CATEGORY_UDFPS_ICON, OVERLAY_CATEGORY_UDFPS_ANIMATION));
+                        OVERLAY_CATEGORY_STATUSBAR_LOGO, OVERLAY_CATEGORY_UDFPS_ICON,
+                        OVERLAY_CATEGORY_UDFPS_ANIMATION));
         mTargetPackageToCategories.put(SETTINGS_PACKAGE,
                 Sets.newHashSet(OVERLAY_CATEGORY_ICON_SETTINGS));
         mCategoryToTargetPackage.put(OVERLAY_CATEGORY_ACCENT_COLOR, ANDROID_PACKAGE);
@@ -232,6 +238,7 @@ public class ThemeOverlayApplier implements Dumpable {
         mCategoryToTargetPackage.put(OVERLAY_CATEGORY_BACK_GESTURE, SYSUI_PACKAGE);
         mCategoryToTargetPackage.put(OVERLAY_CATEGORY_CHARGING_ANIMATION, SYSUI_PACKAGE);
         mCategoryToTargetPackage.put(OVERLAY_CATEGORY_BATTERY_STYLE, SYSUI_PACKAGE);
+        mCategoryToTargetPackage.put(OVERLAY_CATEGORY_STATUSBAR_LOGO, SYSUI_PACKAGE);
         mCategoryToTargetPackage.put(OVERLAY_CATEGORY_UDFPS_ICON, SYSUI_PACKAGE);
         mCategoryToTargetPackage.put(OVERLAY_CATEGORY_UDFPS_ANIMATION, SYSUI_PACKAGE);
         mCategoryToTargetPackage.put(OVERLAY_CATEGORY_ICON_SETTINGS, SETTINGS_PACKAGE);
