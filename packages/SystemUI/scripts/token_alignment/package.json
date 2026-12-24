@@ -2,10 +2,10 @@
     "dependencies": {
         "csv-parse": "^7.0.2",
         "high5": "^1.0.0",
-        "jsdom": "^21.1.2"
+        "jsdom": "^31.3.0"
     },
     "devDependencies": {
-        "@types/jsdom": "^21.1.7",
+        "@types/jsdom": "^30.0.0",
         "@types/node": "^18.11.18",
         "@typescript-eslint/eslint-plugin": "^5.48.0",
         "eslint-config-prettier": "^8.6.0",
